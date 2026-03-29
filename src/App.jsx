@@ -268,6 +268,21 @@ export default function App() {
     history.replaceState(null, '', '#' + encodeState(hues, globalSatCurve, globalHueCurve));
   }, [hues, globalSatCurve, globalHueCurve]);
 
+  const [previewBg, setPreviewBg] = useState(null);
+
+  const backgroundY = useMemo(() => {
+    if (!previewBg) return 1;
+    return hexToLuminance(previewBg) ?? 1;
+  }, [previewBg]);
+
+  const pageBgHex = useMemo(() => {
+    if (!previewBg) return null;
+    const c = parseColor(previewBg);
+    return c ? formatHex(clampRgb(toRgb(c))) : null;
+  }, [previewBg]);
+  const pageFg = backgroundY > 0.18 ? '#000' : '#fff';
+  const pageFgMuted = backgroundY > 0.18 ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.45)';
+
   const addHue = useCallback(() => {
     setHues((prev) => [...prev, createHue(Math.round(Math.random() * 360))]);
   }, [setHues]);
@@ -461,21 +476,7 @@ export default function App() {
 
   const fileInputRef = useRef(null);
   const [importError, setImportError] = useState(null);
-  const [previewBg, setPreviewBg] = useState(null);
   const [cvdMode, setCvdMode] = useState('none');
-
-  const backgroundY = useMemo(() => {
-    if (!previewBg) return 1;
-    return hexToLuminance(previewBg) ?? 1;
-  }, [previewBg]);
-
-  const pageBgHex = useMemo(() => {
-    if (!previewBg) return null;
-    const c = parseColor(previewBg);
-    return c ? formatHex(clampRgb(toRgb(c))) : null;
-  }, [previewBg]);
-  const pageFg = backgroundY > 0.18 ? '#000' : '#fff';
-  const pageFgMuted = backgroundY > 0.18 ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.45)';
 
   const importAsPins = useCallback((groups) => {
     const newHues = groups.map(({ name, tokens }) => {
