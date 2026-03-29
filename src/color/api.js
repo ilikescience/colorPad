@@ -1,0 +1,183 @@
+/**
+ * colorPad API — pure functions for LLM/programmatic access.
+ *
+ * Two core capabilities:
+ *   1. generateScale(opts) — create a palette from scratch
+ *   2. fitScale(hexes, opts) — derive a palette from existing colors
+ *
+ * All functions are stateless, synchronous, JSON-serializable I/O.
+ */
+
+import { generatePalette, generateSwatch, parseHexToHueData, huesToCSS, huesToTailwind, huesToDTCG } from './palette.js';
+import { contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, wcagContrast, hexToLuminance } from './math.js';
+import { monotoneCubic, SAT_PRESETS } from './spline.js';
+import { fitImportedGroup } from './curveFit.js';
+import { parse, formatHex, clampRgb, converter } from 'culori';
+
+const toRgb = converter('rgb');
+
+/**
+ * Generate a full color scale from parameters.
+ *
+ * @param {object} opts
+ * @param {number} opts.hue - Hue angle 0–360
+ * @param {number} [opts.saturation=0.8] - Peak saturation 0–1
+ * @param {string} [opts.name] - Scale name (used in export keys)
+ * @param {string} [opts.background='#ffffff'] - Background hex color
+ * @param {number[]} [opts.steps] - Scale values to generate (default: 0,50,100,...,1000)
+ * @param {string} [opts.format='hex'] - Output format: 'hex' | 'rgb' | 'full'
+ * @returns {object} { name, background, swatches: [{scale, hex, rgb?, contrast}] }
+ */
+export function generateScale(opts = {}) {
+  const {
+    hue = 220,
+    saturation = 0.8,
+    name = `hue-${Math.round(hue)}`,
+    background = '#ffffff',
+    steps,
+    format = 'hex',
+  } = opts;
+
+  const Yb = hexToLuminance(background);
+  if (Yb === null) return { error: 'Invalid background hex' };
+
+  const palette = generatePalette(hue, saturation, undefined, undefined, 30, Yb);
+
+  let swatches = palette;
+  if (steps) {
+    swatches = steps.map((scale) =>
+      generateSwatch(hue, saturation, scale, undefined, undefined, 30, Yb)
+    );
+  }
+
+  return {
+    name,
+    background,
+    backgroundLuminance: Yb,
+    swatches: swatches.map((s) => formatSwatch(s, Yb, format)),
+  };
+}
+
+/**
+ * Fit a color scale to a set of existing hex colors.
+ * Derives the best hue, saturation curves, and hue offset curves
+ * to reproduce the input colors and extrapolate to all standard steps.
+ *
+ * @param {string[]} hexes - Array of hex color strings
+ * @param {object} [opts]
+ * @param {string} [opts.name] - Scale name
+ * @param {string} [opts.background='#ffffff'] - Background hex color
+ * @param {string} [opts.format='hex'] - Output format: 'hex' | 'rgb' | 'full'
+ * @returns {object} { name, hue, hueRange, background, maxDeltaE, inputMapping, swatches }
+ */
+export function fitScale(hexes, opts = {}) {
+  const {
+    name,
+    background = '#ffffff',
+    format = 'hex',
+  } = opts;
+
+  if (!Array.isArray(hexes) || hexes.length === 0) {
+    return { error: 'hexes must be a non-empty array of hex color strings' };
+  }
+
+  const Yb = hexToLuminance(background);
+  if (Yb === null) return { error: 'Invalid background hex' };
+
+  const tokens = hexes.map((hex) => {
+    const h = hex.startsWith('#') ? hex : `#${hex}`;
+    return { key: '', hex: h, scaleFromKey: null };
+  });
+
+  const fit = fitImportedGroup(tokens);
+  if (!fit) return { error: 'Could not parse any valid colors from input' };
+
+  const satEval = monotoneCubic(fit.satCurve.points);
+  const hueEval = monotoneCubic(fit.hueCurve.points);
+  const palette = generatePalette(fit.hue, 1, satEval, hueEval, fit.hueRange, Yb);
+
+  // Map each input hex to its nearest scale position
+  const inputMapping = hexes.map((hex) => {
+    const data = parseHexToHueData(hex.startsWith('#') ? hex : `#${hex}`, Yb);
+    if (!data) return { hex, scale: null, error: 'invalid' };
+    return { hex: data.hex, scale: Math.round(data.scale) };
+  });
+
+  return {
+    name: name || `hue-${fit.hue}`,
+    hue: fit.hue,
+    hueRange: fit.hueRange,
+    background,
+    maxDeltaE: Math.round(fit.maxDeltaE * 1000) / 1000,
+    satCurvePoints: fit.satCurve.points.length,
+    hueCurvePoints: fit.hueCurve.points.length,
+    inputMapping,
+    swatches: palette.map((s) => formatSwatch(s, Yb, format)),
+  };
+}
+
+/**
+ * Export one or more scales in a given format.
+ *
+ * @param {object[]} scales - Array of scale definitions, each { hue, saturation?, name?, background? }
+ * @param {string} [format='css'] - 'css' | 'tailwind' | 'dtcg'
+ * @returns {string|object} Formatted output
+ */
+export function exportScales(scales, format = 'css') {
+  const Yb = hexToLuminance(scales[0]?.background || '#ffffff') ?? 1;
+  const hues = scales.map((s) => ({
+    hue: s.hue,
+    saturation: s.saturation ?? 0.8,
+    name: s.name || `hue-${Math.round(s.hue)}`,
+    pins: [],
+    steps: [],
+    removedSteps: [],
+  }));
+  const defaultSatEval = monotoneCubic(SAT_PRESETS.parabolic);
+  const defaultHueEval = () => 0;
+  const evalPairs = hues.map((h) => ({
+    satEval: defaultSatEval,
+    hueEval: defaultHueEval,
+    saturation: h.saturation,
+    hueRange: 30,
+  }));
+  const palettes = hues.map((h, i) =>
+    generatePalette(h.hue, evalPairs[i].saturation, evalPairs[i].satEval, evalPairs[i].hueEval, 30, Yb)
+  );
+
+  if (format === 'css') return huesToCSS(hues, palettes, evalPairs, Yb);
+  if (format === 'tailwind') return huesToTailwind(hues, palettes, evalPairs, Yb);
+  if (format === 'dtcg') return huesToDTCG(hues, palettes, evalPairs, Yb);
+  return { error: `Unknown format: ${format}` };
+}
+
+/**
+ * Check the WCAG contrast ratio between two hex colors.
+ *
+ * @param {string} hex1
+ * @param {string} hex2
+ * @returns {object} { contrast, meetsAA, meetsAAA }
+ */
+export function checkContrast(hex1, hex2) {
+  const y1 = hexToLuminance(hex1);
+  const y2 = hexToLuminance(hex2);
+  if (y1 === null || y2 === null) return { error: 'Invalid hex color' };
+  const contrast = wcagContrast(y1, y2);
+  return {
+    hex1: formatHex(clampRgb(toRgb(parse(hex1)))),
+    hex2: formatHex(clampRgb(toRgb(parse(hex2)))),
+    contrast: Math.round(contrast * 100) / 100,
+    meetsAA: contrast >= 4.5,
+    meetsAAA: contrast >= 7,
+  };
+}
+
+// ── Helpers ──
+
+function formatSwatch(swatch, Yb, format) {
+  const contrast = Math.round(wcagContrast(swatch.luminance, Yb) * 100) / 100;
+  const base = { scale: swatch.scale, hex: swatch.hex, contrast };
+  if (format === 'rgb') return { ...base, rgb: swatch.rgb };
+  if (format === 'full') return { ...base, rgb: swatch.rgb, luminance: swatch.luminance };
+  return base;
+}
