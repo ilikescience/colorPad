@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { generatePalette, generateSwatch, mergePinsIntoPalette, applyOverrides } from '../color/palette.js';
-import { monotoneCubic, SAT_PRESETS, HUE_PRESETS } from '../color/spline.js';
+import { buildEvalPair, buildRampSwatches } from '../color/palette.js';
+import { SAT_PRESETS, HUE_PRESETS } from '../color/spline.js';
 import HueControls from './HueControls.jsx';
 import CurveEditor from './CurveEditor.jsx';
 import Swatch from './Swatch.jsx';
@@ -12,31 +12,14 @@ export default function HueRamp({ hueId, hueConfig, globalSatCurve, globalHueCur
   const effectiveSatCurve = hueConfig.satCurve ?? globalSatCurve;
   const effectiveHueCurve = hueConfig.hueCurve ?? globalHueCurve;
   const hasCustomCurves = hueConfig.satCurve !== null || hueConfig.hueCurve !== null;
-
-  // Custom curves: saturation curve is absolute (saturation=1).
-  // Default curves: saturation curve is a multiplier against the slider value.
-  const effectiveSaturation = hasCustomCurves ? 1 : hueConfig.saturation;
-
-  const satEval = useMemo(() => monotoneCubic(effectiveSatCurve.points), [effectiveSatCurve.points]);
-  const hueEval = useMemo(() => monotoneCubic(effectiveHueCurve.points), [effectiveHueCurve.points]);
-
-  const palette = useMemo(
-    () => generatePalette(hueConfig.hue, effectiveSaturation, satEval, hueEval, hueConfig.hueRange, backgroundY),
-    [hueConfig.hue, effectiveSaturation, satEval, hueEval, hueConfig.hueRange, backgroundY],
+  const evalPair = useMemo(
+    () => buildEvalPair(hueConfig, globalSatCurve, globalHueCurve),
+    [hueConfig, globalSatCurve, globalHueCurve],
   );
-
-  const removed = hueConfig.removedSteps || [];
-
-  const merged = useMemo(() => {
-    const filtered = palette.filter((s) => !removed.includes(s.scale));
-    const withPins = mergePinsIntoPalette(filtered, hueConfig.pins);
-    const stepSwatches = (hueConfig.steps || []).map((scale) => ({
-      ...generateSwatch(hueConfig.hue, effectiveSaturation, scale, satEval, hueEval, hueConfig.hueRange, backgroundY),
-      customStep: true,
-    }));
-    const sorted = [...withPins, ...stepSwatches].sort((a, b) => a.scale - b.scale);
-    return applyOverrides(sorted, hueConfig.overrides);
-  }, [palette, removed, hueConfig.pins, hueConfig.steps, hueConfig.hue, effectiveSaturation, satEval, hueEval, hueConfig.hueRange, hueConfig.overrides, backgroundY]);
+  const merged = useMemo(
+    () => buildRampSwatches(hueConfig, evalPair, backgroundY),
+    [hueConfig, evalPair, backgroundY],
+  );
 
   function handleAddStep(e) {
     e.preventDefault();
@@ -80,14 +63,14 @@ export default function HueRamp({ hueId, hueConfig, globalSatCurve, globalHueCur
           const left = i === 0 ? 0 : (prev + swatch.scale) / 2;
           const right = i === merged.length - 1 ? 1000 : (swatch.scale + next) / 2;
           const weight = right - left;
-          const swatchKey = `${hueConfig.id}-${swatch.scale}-${swatch.pinId || ''}`;
+          const swatchKey = `${hueConfig.id}-${swatch.scale}-${swatch.pinId || ''}-${swatch.customStep ? 'step' : ''}`;
           return (
             <Swatch
               key={swatch.pinned ? `pin-${swatch.pinId}` : swatch.customStep ? `step-${swatch.scale}` : swatch.scale}
               {...swatch}
               weight={weight}
               selected={selectedKey === swatchKey}
-              onSelect={(data) => onSelectSwatch({ hueId, ...data, allSwatches: merged })}
+              onSelect={(data) => onSelectSwatch({ hueId, ...data })}
               removeLabel={swatch.pinned ? 'Remove pin' : swatch.customStep ? 'Remove step' : 'Hide step'}
               onRemove={
                 swatch.pinned ? () => onRemovePin(hueId, swatch.pinId) :

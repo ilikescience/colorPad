@@ -8,9 +8,9 @@
  * All functions are stateless, synchronous, JSON-serializable I/O.
  */
 
-import { generatePalette, generateSwatch, parseHexToHueData, huesToCSS, huesToTailwind, huesToDTCG } from './palette.js';
-import { contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, wcagContrast, hexToLuminance } from './math.js';
-import { monotoneCubic, SAT_PRESETS } from './spline.js';
+import { generatePalette, generateSwatch, parseHexToHueData } from './palette.js';
+import { wcagContrast, hexToLuminance } from './math.js';
+import { monotoneCubic } from './spline.js';
 import { fitImportedGroup } from './curveFit.js';
 import { parse, formatHex, clampRgb, converter } from 'culori';
 
@@ -124,30 +124,58 @@ export function fitScale(hexes, opts = {}) {
  * @returns {string|object} Formatted output
  */
 export function exportScales(scales, format = 'css') {
-  const Yb = hexToLuminance(scales[0]?.background || '#ffffff') ?? 1;
-  const hues = scales.map((s) => ({
-    hue: s.hue,
-    saturation: s.saturation ?? 0.8,
-    name: s.name || `hue-${Math.round(s.hue)}`,
-    pins: [],
-    steps: [],
-    removedSteps: [],
-  }));
-  const defaultSatEval = monotoneCubic(SAT_PRESETS.parabolic);
-  const defaultHueEval = () => 0;
-  const evalPairs = hues.map((h) => ({
-    satEval: defaultSatEval,
-    hueEval: defaultHueEval,
-    saturation: h.saturation,
-    hueRange: 30,
-  }));
-  const palettes = hues.map((h, i) =>
-    generatePalette(h.hue, evalPairs[i].saturation, evalPairs[i].satEval, evalPairs[i].hueEval, 30, Yb)
-  );
+  if (!Array.isArray(scales) || scales.length === 0) {
+    return { error: 'scales must be a non-empty array of scale definitions' };
+  }
 
-  if (format === 'css') return huesToCSS(hues, palettes, evalPairs, Yb);
-  if (format === 'tailwind') return huesToTailwind(hues, palettes, evalPairs, Yb);
-  if (format === 'dtcg') return huesToDTCG(hues, palettes, evalPairs, Yb);
+  const generated = scales.map((scale) => generateScale({ ...scale, format: 'full' }));
+  const error = generated.find((result) => result.error);
+  if (error) return error;
+
+  if (format === 'css') {
+    const lines = [':root {'];
+    for (const scale of generated) {
+      for (const swatch of scale.swatches) {
+        lines.push(`  --${scale.name}-${swatch.scale}: ${swatch.hex};`);
+      }
+    }
+    lines.push('}');
+    return lines.join('\n');
+  }
+
+  if (format === 'tailwind') {
+    const colors = {};
+    for (const scale of generated) {
+      colors[scale.name] = {};
+      for (const swatch of scale.swatches) {
+        colors[scale.name][swatch.scale] = swatch.hex;
+      }
+    }
+    return { theme: { extend: { colors } } };
+  }
+
+  if (format === 'dtcg') {
+    const tokens = {};
+    for (const scale of generated) {
+      const group = { $type: 'color' };
+      for (const swatch of scale.swatches) {
+        group[`${swatch.scale}`] = {
+          $value: {
+            colorSpace: 'srgb',
+            components: [
+              +(swatch.rgb.r / 255).toFixed(3),
+              +(swatch.rgb.g / 255).toFixed(3),
+              +(swatch.rgb.b / 255).toFixed(3),
+            ],
+            hex: swatch.hex,
+          },
+        };
+      }
+      tokens[scale.name] = group;
+    }
+    return tokens;
+  }
+
   return { error: `Unknown format: ${format}` };
 }
 

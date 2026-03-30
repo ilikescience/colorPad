@@ -6,8 +6,8 @@ import HexInput from './components/HexInput.jsx';
 import CurveEditor from './components/CurveEditor.jsx';
 import SwatchSidebar from './components/SwatchSidebar.jsx';
 import ImportDialog from './components/ImportDialog.jsx';
-import { generatePalette, generateSwatch, applyOverrides, huesToDTCG, huesToCSS, huesToTailwind, parseHexToHueData, findMatchingHue, parseDTCGImport } from './color/palette.js';
-import { monotoneCubic, SAT_PRESETS, HUE_PRESETS } from './color/spline.js';
+import { generatePalette, huesToDTCG, huesToCSS, huesToTailwind, parseHexToHueData, findMatchingHue, parseDTCGImport, buildEvalPair, buildRampSwatches } from './color/palette.js';
+import { SAT_PRESETS, HUE_PRESETS } from './color/spline.js';
 import { fitImportedGroup } from './color/curveFit.js';
 import { hexToLuminance } from './color/math.js';
 import { parse as parseColor, formatHex, clampRgb, converter } from 'culori';
@@ -303,7 +303,7 @@ export default function App() {
       hueCurve: fit.hueCurve,
       hueRange: fit.hueRange,
     })]);
-  }, [setHues]);
+  }, [backgroundY, setHues]);
 
   const removeHue = useCallback((id) => {
     setHues((prev) => prev.filter((h) => h.id !== id));
@@ -384,10 +384,21 @@ export default function App() {
 
   const selectSwatch = useCallback((swatchData) => {
     setSelectionId((prev) => {
-      if (prev && prev.hueId === swatchData.hueId && prev.scale === swatchData.scale && prev.pinId === swatchData.pinId) {
+      if (
+        prev
+        && prev.hueId === swatchData.hueId
+        && prev.scale === swatchData.scale
+        && prev.pinId === swatchData.pinId
+        && !!prev.customStep === !!swatchData.customStep
+      ) {
         return null;
       }
-      return { hueId: swatchData.hueId, scale: swatchData.scale, pinId: swatchData.pinId, allSwatches: swatchData.allSwatches };
+      return {
+        hueId: swatchData.hueId,
+        scale: swatchData.scale,
+        pinId: swatchData.pinId,
+        customStep: !!swatchData.customStep,
+      };
     });
   }, []);
 
@@ -410,40 +421,39 @@ export default function App() {
     setSelectionId(null);
   }, [setHues]);
 
-  const selectedKey = selectionId ? `${selectionId.hueId}-${selectionId.scale}-${selectionId.pinId || ''}` : null;
+  const selectedKey = selectionId
+    ? `${selectionId.hueId}-${selectionId.scale}-${selectionId.pinId || ''}-${selectionId.customStep ? 'step' : ''}`
+    : null;
 
   // Derive live swatch data from current hues so sidebar never shows stale colors
   const selectedSwatch = useMemo(() => {
     if (!selectionId) return null;
-    const { hueId, scale, pinId } = selectionId;
+    const { hueId, scale, pinId, customStep } = selectionId;
     const hueConfig = hues.find((h) => h.id === hueId);
     if (!hueConfig) return null;
 
-    // If it's a pin, find it directly
-    if (pinId) {
-      const pin = hueConfig.pins.find((p) => p.id === pinId);
-      if (!pin) return null;
-      return { hueId, scale: Math.round(pin.scale), pinId, hex: pin.hex, okhsl: pin.okhsl, luminance: pin.luminance, pinned: true, customStep: false, hasOverride: false, allSwatches: selectionId.allSwatches };
-    }
+    const evalPair = buildEvalPair(hueConfig, globalSatCurve, globalHueCurve);
+    const allSwatches = buildRampSwatches(hueConfig, evalPair, backgroundY);
+    const current = pinId
+      ? allSwatches.find((swatch) => swatch.pinId === pinId)
+      : allSwatches.find((swatch) => !swatch.pinned && swatch.scale === scale && !!swatch.customStep === !!customStep);
+    if (!current) return null;
 
-    // Regenerate the swatch from current hue state
-    const effectiveSatCurve = hueConfig.satCurve ?? globalSatCurve;
-    const effectiveHueCurve = hueConfig.hueCurve ?? globalHueCurve;
-    const hasCustom = hueConfig.satCurve !== null;
-    const sat = hasCustom ? 1 : hueConfig.saturation;
-    const satEval = monotoneCubic(effectiveSatCurve.points);
-    const hueEval = monotoneCubic(effectiveHueCurve.points);
-    const sw = generateSwatch(hueConfig.hue, sat, scale, satEval, hueEval, hueConfig.hueRange, backgroundY);
-
-    // Apply override if present
-    const ov = hueConfig.overrides?.[scale];
-    const overridden = ov ? applyOverrides([sw], { [scale]: ov })[0] : sw;
-
-    const parsed = parseHexToHueData(overridden.hex, backgroundY);
+    const parsed = parseHexToHueData(current.hex, backgroundY);
     const okhsl = parsed ? parsed.okhsl : { h: 0, s: 0, l: 0 };
-    const isCustomStep = hueConfig.steps.includes(scale);
 
-    return { hueId, scale, hex: overridden.hex, okhsl, luminance: overridden.luminance, pinned: false, pinId: null, customStep: isCustomStep, hasOverride: !!ov, allSwatches: selectionId.allSwatches };
+    return {
+      hueId,
+      scale: current.scale,
+      hex: current.hex,
+      okhsl,
+      luminance: current.luminance,
+      pinned: !!current.pinned,
+      pinId: current.pinId ?? null,
+      customStep: !!current.customStep,
+      hasOverride: !!current.hasOverride,
+      allSwatches,
+    };
   }, [selectionId, hues, globalSatCurve, globalHueCurve, backgroundY]);
 
   const [pendingImport, setPendingImport] = useState(null);
@@ -460,19 +470,10 @@ export default function App() {
   }, [selectionId, pendingImport]);
 
   // Build evaluator pairs lazily (only for export, not on every render)
-  function buildEvalPairs() {
-    return hues.map((h) => {
-      const hasCustom = h.satCurve !== null;
-      const satCurve = h.satCurve ?? globalSatCurve;
-      const hueCurve = h.hueCurve ?? globalHueCurve;
-      return {
-        satEval: monotoneCubic(satCurve.points),
-        hueEval: monotoneCubic(hueCurve.points),
-        saturation: hasCustom ? 1 : h.saturation,
-        hueRange: h.hueRange,
-      };
-    });
-  }
+  const buildEvalPairs = useCallback(
+    () => hues.map((h) => buildEvalPair(h, globalSatCurve, globalHueCurve)),
+    [hues, globalSatCurve, globalHueCurve],
+  );
 
   const fileInputRef = useRef(null);
   const [importError, setImportError] = useState(null);
@@ -495,7 +496,7 @@ export default function App() {
     if (newHues.length) {
       setHues((prev) => [...prev, ...newHues]);
     }
-  }, [setHues]);
+  }, [backgroundY, setHues]);
 
   const importWithCurveFit = useCallback((groups) => {
     const newHues = groups.map(({ name, tokens }) => {
@@ -512,7 +513,7 @@ export default function App() {
     if (newHues.length) {
       setHues((prev) => [...prev, ...newHues]);
     }
-  }, [setHues]);
+  }, [backgroundY, setHues]);
 
   const handleFileImport = useCallback((e) => {
     const file = e.target.files?.[0];
@@ -568,7 +569,7 @@ export default function App() {
   const pendingFitResults = useMemo(() => {
     if (!pendingImport) return null;
     return pendingImport.map(({ tokens }) => fitImportedGroup(tokens, backgroundY));
-  }, [pendingImport]);
+  }, [pendingImport, backgroundY]);
 
   return (
     <Tooltip.Provider>
@@ -676,7 +677,7 @@ export default function App() {
       </div>
       {selectedSwatch && (
         <SwatchSidebar
-          key={`${selectedSwatch.hueId}-${selectedSwatch.scale}-${selectedSwatch.pinId || ''}`}
+          key={`${selectedSwatch.hueId}-${selectedSwatch.scale}-${selectedSwatch.pinId || ''}-${selectedSwatch.customStep ? 'step' : ''}`}
           swatch={selectedSwatch}
           onOverride={setOverride}
           onRemoveOverride={removeOverride}

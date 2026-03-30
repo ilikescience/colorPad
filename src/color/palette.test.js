@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generatePalette, generateSwatch, parseHexToHueData, mergePinsIntoPalette, applyOverrides, huesToDTCG, huesToCSS, huesToTailwind } from './palette.js';
+import { generatePalette, generateSwatch, parseHexToHueData, mergePinsIntoPalette, applyOverrides, huesToDTCG, huesToCSS, huesToTailwind, buildEvalPair, findMatchingHue } from './palette.js';
 import { rgbLuminance, wcagContrast } from './math.js';
 import { monotoneCubic, SAT_PRESETS } from './spline.js';
 
@@ -200,6 +200,56 @@ describe('export includes overrides', () => {
 
   it('Tailwind export applies override', () => {
     const tw = huesToTailwind([hue], [palette], ep, 1);
+    expect(tw.theme.extend.colors.blue[500]).toBe('#000000');
+  });
+});
+
+describe('custom hue curves stay consistent across render, matching, and export', () => {
+  it('uses absolute saturation when only the hue curve is customized', () => {
+    const globalSatCurve = { points: SAT_PRESETS.parabolic };
+    const globalHueCurve = { points: [{ x: 0, y: 0 }, { x: 1, y: 0 }] };
+    const hue = {
+      hue: 220,
+      saturation: 0.4,
+      name: 'blue',
+      pins: [],
+      steps: [],
+      removedSteps: [],
+      satCurve: null,
+      hueCurve: { preset: null, points: [{ x: 0, y: 0 }, { x: 0.5, y: 1 }, { x: 1, y: 0 }] },
+      hueRange: 30,
+    };
+
+    const evalPair = buildEvalPair(hue, globalSatCurve, globalHueCurve);
+    const ui500 = generateSwatch(hue.hue, evalPair.saturation, 500, evalPair.satEval, evalPair.hueEval, evalPair.hueRange, 1);
+    const palette = generatePalette(hue.hue, evalPair.saturation, evalPair.satEval, evalPair.hueEval, evalPair.hueRange, 1);
+    const css = huesToCSS([hue], [palette], [evalPair], 1);
+    const tw = huesToTailwind([hue], [palette], [evalPair], 1);
+    const match = findMatchingHue([hue], ui500.hex, 500, globalSatCurve, globalHueCurve, 1);
+
+    expect(evalPair.saturation).toBe(1);
+    expect(css).toContain(`--blue-500: ${ui500.hex};`);
+    expect(tw.theme.extend.colors.blue[500]).toBe(ui500.hex);
+    expect(match).toBe(hue);
+  });
+});
+
+describe('pin export merging', () => {
+  it('emits a single same-scale value in CSS and Tailwind exports', () => {
+    const hue = {
+      hue: 220,
+      saturation: 0.8,
+      name: 'blue',
+      pins: [{ id: 'pin-1', scale: 500.1, hex: '#000000', rgb: { r: 0, g: 0, b: 0 }, luminance: 0 }],
+      steps: [],
+      removedSteps: [],
+    };
+    const palette = generatePalette(220, 0.8);
+    const css = huesToCSS([hue], [palette], undefined, 1);
+    const tw = huesToTailwind([hue], [palette], undefined, 1);
+    const css500 = css.split('\n').filter((line) => line.includes('--blue-500:'));
+
+    expect(css500).toEqual(['  --blue-500: #000000;']);
     expect(tw.theme.extend.colors.blue[500]).toBe('#000000');
   });
 });

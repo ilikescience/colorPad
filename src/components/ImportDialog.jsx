@@ -6,8 +6,9 @@ function qualityLabel(maxDeltaE) {
 }
 
 export default function ImportDialog({ groups, fitResults, onImportPins, onImportFit, onCancel }) {
-  const maxDE = fitResults
-    ? Math.max(...fitResults.filter(Boolean).map((f) => f.maxDeltaE ?? 0))
+  const successfulFits = fitResults?.filter(Boolean) ?? [];
+  const maxDE = successfulFits.length
+    ? Math.max(...successfulFits.map((f) => f.maxDeltaE ?? 0))
     : null;
   const quality = qualityLabel(maxDE);
 

@@ -126,4 +126,25 @@ describe('exportScales', () => {
     expect(dtcg.blue['500'].$value.hex).toBe(expected[500]);
     expect(dtcg.blue['1000'].$value.hex).toBe(expected[1000]);
   });
+
+  it('respects each scale background when exporting a mixed batch', () => {
+    const scales = [
+      { hue: 220, saturation: 0.8, name: 'whitebg', background: '#ffffff' },
+      { hue: 220, saturation: 0.8, name: 'blackbg', background: '#000000' },
+    ];
+    const white500 = generateScale({ ...scales[0], format: 'full' }).swatches.find((swatch) => swatch.scale === 500).hex;
+    const black500 = generateScale({ ...scales[1], format: 'full' }).swatches.find((swatch) => swatch.scale === 500).hex;
+
+    const css = exportScales(scales, 'css');
+    const tw = exportScales(scales, 'tailwind');
+    const dtcg = exportScales(scales, 'dtcg');
+
+    expect(white500).not.toBe(black500);
+    expect(css).toContain(`--whitebg-500: ${white500};`);
+    expect(css).toContain(`--blackbg-500: ${black500};`);
+    expect(tw.theme.extend.colors.whitebg[500]).toBe(white500);
+    expect(tw.theme.extend.colors.blackbg[500]).toBe(black500);
+    expect(dtcg.whitebg['500'].$value.hex).toBe(white500);
+    expect(dtcg.blackbg['500'].$value.hex).toBe(black500);
+  });
 });

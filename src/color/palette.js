@@ -1,5 +1,5 @@
 import { converter, formatHex, clampRgb, parse, differenceEuclidean } from 'culori';
-import { foregroundLuminance, yToOkhslLightness, luminanceToScale, srgbToLinear, rgbLuminance } from './math.js';
+import { foregroundLuminance, yToOkhslLightness, luminanceToScale, rgbLuminance } from './math.js';
 import { monotoneCubic } from './spline.js';
 
 const toRgb = converter('rgb');
@@ -84,6 +84,21 @@ const deltaEOklab = differenceEuclidean('oklab');
 // 0.3 OKLab Delta E ≈ "just noticeable" perceptual difference threshold
 const MAX_DELTA_E = 0.3;
 
+export function usesAbsoluteSaturation(hue) {
+  return hue.satCurve !== null || hue.hueCurve !== null;
+}
+
+export function buildEvalPair(hue, globalSatCurve, globalHueCurve) {
+  const satCurve = hue.satCurve ?? globalSatCurve;
+  const hueCurve = hue.hueCurve ?? globalHueCurve;
+  return {
+    satEval: monotoneCubic(satCurve.points),
+    hueEval: monotoneCubic(hueCurve.points),
+    saturation: usesAbsoluteSaturation(hue) ? 1 : hue.saturation,
+    hueRange: hue.hueRange ?? 30,
+  };
+}
+
 /**
  * Find the hue ramp whose generated swatch at pinScale is closest
  * to pinHex in OKLab perceptual distance (Delta E).
@@ -96,15 +111,8 @@ export function findMatchingHue(hues, pinHex, pinScale, globalSatCurve, globalHu
   let bestDist = Infinity;
 
   for (const hue of hues) {
-    const satCurve = hue.satCurve ?? globalSatCurve;
-    const hueCurve = hue.hueCurve ?? globalHueCurve;
-    const hasCustom = hue.satCurve !== null;
-    const saturation = hasCustom ? 1 : hue.saturation;
-
-    const satEval = monotoneCubic(satCurve.points);
-    const hueEval = monotoneCubic(hueCurve.points);
-
-    const swatch = generateSwatch(hue.hue, saturation, pinScale, satEval, hueEval, hue.hueRange ?? 30, Yb);
+    const evalPair = buildEvalPair(hue, globalSatCurve, globalHueCurve);
+    const swatch = generateSwatch(hue.hue, evalPair.saturation, pinScale, evalPair.satEval, evalPair.hueEval, evalPair.hueRange, Yb);
     const swatchColor = parse(swatch.hex);
     if (!swatchColor) continue;
 
@@ -159,6 +167,19 @@ export function mergePinsIntoPalette(palette, pins) {
   const pinScales = new Set(pinSwatches.map((p) => p.scale));
   const filtered = palette.filter((s) => !pinScales.has(s.scale));
   return [...filtered, ...pinSwatches].sort((a, b) => a.scale - b.scale);
+}
+
+export function buildRampSwatches(hue, evalPair, Yb = 1) {
+  const removed = hue.removedSteps || [];
+  const palette = generatePalette(hue.hue, evalPair.saturation, evalPair.satEval, evalPair.hueEval, evalPair.hueRange ?? 30, Yb);
+  const filtered = palette.filter((s) => !removed.includes(s.scale));
+  const withPins = mergePinsIntoPalette(filtered, hue.pins);
+  const stepSwatches = (hue.steps || []).map((scale) => ({
+    ...generateSwatch(hue.hue, evalPair.saturation, scale, evalPair.satEval, evalPair.hueEval, evalPair.hueRange ?? 30, Yb),
+    customStep: true,
+  }));
+  const sorted = [...withPins, ...stepSwatches].sort((a, b) => a.scale - b.scale);
+  return applyOverrides(sorted, hue.overrides);
 }
 
 /**
@@ -253,7 +274,7 @@ export function parseDTCGImport(json) {
 function assembleExportPalette(hue, palette, evalPair, Yb) {
   const removed = hue.removedSteps || [];
   const filtered = palette.filter((s) => !removed.includes(s.scale));
-  const sat = evalPair?.saturation ?? hue.saturation;
+  const sat = evalPair?.saturation ?? (usesAbsoluteSaturation(hue) ? 1 : hue.saturation);
   const stepSwatches = (hue.steps || []).map((s) => generateSwatch(hue.hue, sat, s, evalPair?.satEval, evalPair?.hueEval, evalPair?.hueRange ?? 30, Yb));
   const merged = [...filtered, ...stepSwatches];
   return applyOverrides(merged, hue.overrides);
@@ -272,9 +293,8 @@ export function huesToDTCG(hues, palettes, evalPairs, Yb = 1) {
 function buildFullPalettes(hues, palettes, evalPairs, Yb = 1) {
   return hues.map((hue, i) => {
     const name = hue.name || `hue-${hue.hue}`;
-    const exported = assembleExportPalette(hue, palettes[i], evalPairs?.[i], Yb);
-    const pinSwatches = (hue.pins || []).map((pin) => ({ scale: Math.round(pin.scale), hex: pin.hex }));
-    return { name, swatches: [...exported, ...pinSwatches].sort((a, b) => a.scale - b.scale) };
+    const exported = mergePinsIntoPalette(assembleExportPalette(hue, palettes[i], evalPairs?.[i], Yb), hue.pins);
+    return { name, swatches: exported.map(({ scale, hex }) => ({ scale, hex })) };
   });
 }
 
