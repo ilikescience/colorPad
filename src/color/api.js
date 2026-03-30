@@ -89,7 +89,7 @@ export function fitScale(hexes, opts = {}) {
     return { key: '', hex: h, scaleFromKey: null };
   });
 
-  const fit = fitImportedGroup(tokens);
+  const fit = fitImportedGroup(tokens, Yb);
   if (!fit) return { error: 'Could not parse any valid colors from input' };
 
   const satEval = monotoneCubic(fit.satCurve.points);

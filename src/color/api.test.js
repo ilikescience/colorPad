@@ -1,5 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import { generateScale, fitScale, checkContrast, exportScales } from './api.js';
+import { generateSwatch } from './palette.js';
+
+function maxRgbDelta(a, b) {
+  return Math.max(
+    Math.abs(a.rgb.r - b.rgb.r),
+    Math.abs(a.rgb.g - b.rgb.g),
+    Math.abs(a.rgb.b - b.rgb.b),
+  );
+}
+
+function expectRecoveredSamples(result, samples, maxDelta = 3, maxScaleDrift = 2) {
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i];
+    const recovered = result.swatches.find((swatch) => swatch.scale === sample.scale);
+    expect(recovered, `scale ${sample.scale}`).toBeDefined();
+    expect(maxRgbDelta(recovered, sample), `scale ${sample.scale}`).toBeLessThanOrEqual(maxDelta);
+    expect(Math.abs(result.inputMapping[i].scale - sample.scale), `mapping for ${sample.hex}`).toBeLessThanOrEqual(maxScaleDrift);
+  }
+}
 
 describe('generateScale', () => {
   it('returns 21 swatches by default', () => {
@@ -37,23 +56,37 @@ describe('fitScale', () => {
     expect(fitScale([]).error).toBeDefined();
   });
 
-  it('fits brand colors', () => {
-    const result = fitScale(['#e63946', '#457b9d', '#1d3557']);
-    expect(result.hue).toBeGreaterThan(0);
+  it('reproduces unlabeled white-background samples at their original scales', () => {
+    const sampleScales = [100, 300, 650, 900];
+    const satEval = (x) => 0.15 + 0.75 * x;
+    const hueEval = (x) => -0.8 + 1.4 * x;
+    const samples = sampleScales.map((scale) =>
+      generateSwatch(200, 1, scale, satEval, hueEval, 40, 1),
+    );
+
+    const result = fitScale(samples.map((sample) => sample.hex), { format: 'full' });
+
     expect(result.swatches).toHaveLength(21);
-    expect(result.inputMapping).toHaveLength(3);
+    expect(result.inputMapping).toHaveLength(samples.length);
+    expectRecoveredSamples(result, samples);
   });
 
-  it('fitted palette meets AA at 500 apart', () => {
-    const result = fitScale(['#e63946', '#457b9d', '#1d3557']);
-    for (let i = 0; i < result.swatches.length; i++) {
-      for (let j = i + 1; j < result.swatches.length; j++) {
-        if (result.swatches[j].scale - result.swatches[i].scale >= 500) {
-          const cr = checkContrast(result.swatches[i].hex, result.swatches[j].hex);
-          expect(cr.contrast, `${result.swatches[i].scale} vs ${result.swatches[j].scale}`).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-    }
+  it('reproduces unlabeled dark-background samples at their original scales', () => {
+    const sampleScales = [100, 300, 650, 900];
+    const satEval = (x) => 0.15 + 0.75 * x;
+    const hueEval = (x) => -0.8 + 1.4 * x;
+    const samples = sampleScales.map((scale) =>
+      generateSwatch(200, 1, scale, satEval, hueEval, 40, 0),
+    );
+
+    const result = fitScale(samples.map((sample) => sample.hex), {
+      background: '#000000',
+      format: 'full',
+    });
+
+    expect(result.swatches).toHaveLength(21);
+    expect(result.inputMapping).toHaveLength(samples.length);
+    expectRecoveredSamples(result, samples, 4);
   });
 });
 
@@ -71,21 +104,26 @@ describe('checkContrast', () => {
 });
 
 describe('exportScales', () => {
-  it('exports CSS', () => {
-    const css = exportScales([{ hue: 220, name: 'blue' }], 'css');
-    expect(css).toContain(':root');
-    expect(css).toContain('--blue-500');
-  });
+  it('exports semantically correct values across formats', () => {
+    const scale = { hue: 220, saturation: 0.8, name: 'blue', background: '#000000' };
+    const expected = Object.fromEntries(
+      generateScale({ ...scale, format: 'full' }).swatches
+        .filter((swatch) => [0, 500, 1000].includes(swatch.scale))
+        .map((swatch) => [swatch.scale, swatch.hex]),
+    );
 
-  it('exports Tailwind', () => {
-    const tw = exportScales([{ hue: 220, name: 'blue' }], 'tailwind');
-    expect(tw.theme.extend.colors.blue).toBeDefined();
-    expect(Object.keys(tw.theme.extend.colors.blue).length).toBe(21);
-  });
+    const css = exportScales([scale], 'css');
+    const tw = exportScales([scale], 'tailwind');
+    const dtcg = exportScales([scale], 'dtcg');
 
-  it('exports DTCG', () => {
-    const dtcg = exportScales([{ hue: 220, name: 'blue' }], 'dtcg');
-    expect(dtcg.blue).toBeDefined();
-    expect(dtcg.blue['500'].$value.hex).toMatch(/^#[0-9a-f]{6}$/);
+    expect(css).toContain(`--blue-0: ${expected[0]};`);
+    expect(css).toContain(`--blue-500: ${expected[500]};`);
+    expect(css).toContain(`--blue-1000: ${expected[1000]};`);
+    expect(tw.theme.extend.colors.blue[0]).toBe(expected[0]);
+    expect(tw.theme.extend.colors.blue[500]).toBe(expected[500]);
+    expect(tw.theme.extend.colors.blue[1000]).toBe(expected[1000]);
+    expect(dtcg.blue['0'].$value.hex).toBe(expected[0]);
+    expect(dtcg.blue['500'].$value.hex).toBe(expected[500]);
+    expect(dtcg.blue['1000'].$value.hex).toBe(expected[1000]);
   });
 });

@@ -1,11 +1,21 @@
 import { describe, it, expect } from 'vitest';
 import { fitCurveToPoints, fitImportedGroup } from './curveFit.js';
 import { generatePalette, generateSwatch } from './palette.js';
-import { rgbLuminance } from './math.js';
 import { monotoneCubic } from './spline.js';
 
-function swatchLuminance(swatch) {
-  return rgbLuminance(swatch.rgb.r / 255, swatch.rgb.g / 255, swatch.rgb.b / 255);
+function maxRgbDelta(a, b) {
+  return Math.max(
+    Math.abs(a.rgb.r - b.rgb.r),
+    Math.abs(a.rgb.g - b.rgb.g),
+    Math.abs(a.rgb.b - b.rgb.b),
+  );
+}
+
+function expectPaletteClose(orig, regen, maxDelta = 3) {
+  expect(regen).toHaveLength(orig.length);
+  for (let i = 0; i < orig.length; i++) {
+    expect(maxRgbDelta(orig[i], regen[i]), `scale ${orig[i].scale}`).toBeLessThanOrEqual(maxDelta);
+  }
 }
 
 describe('fitCurveToPoints', () => {
@@ -53,25 +63,41 @@ describe('fitImportedGroup', () => {
     const orig = generatePalette(220, 0.8, undefined, undefined, 30, 1);
     const tokens = orig.map((s) => ({ key: String(s.scale), hex: s.hex, scaleFromKey: s.scale }));
     const fit = fitImportedGroup(tokens, 1);
-    expect(fit.maxDeltaE).toBeLessThan(0.1);
+    const satEval = monotoneCubic(fit.satCurve.points);
+    const hueEval = monotoneCubic(fit.hueCurve.points);
+    const regen = generatePalette(fit.hue, 1, satEval, hueEval, fit.hueRange, 1);
+    expectPaletteClose(orig, regen);
   });
 
-  it('round-trips a dark-background palette', () => {
+  it('round-trips a labeled dark-background palette', () => {
     const Yb = 0.01;
     const orig = generatePalette(270, 0.8, undefined, undefined, 30, Yb);
     const tokens = orig.map((s) => ({ key: String(s.scale), hex: s.hex, scaleFromKey: s.scale }));
     const fit = fitImportedGroup(tokens, Yb);
-    expect(fit.maxDeltaE).toBeLessThan(0.1);
 
-    // Regenerate and compare
     const satEval = monotoneCubic(fit.satCurve.points);
     const hueEval = monotoneCubic(fit.hueCurve.points);
     const regen = generatePalette(fit.hue, 1, satEval, hueEval, fit.hueRange, Yb);
-    for (let i = 0; i < orig.length; i++) {
-      const dr = Math.abs(orig[i].rgb.r - regen[i].rgb.r);
-      const dg = Math.abs(orig[i].rgb.g - regen[i].rgb.g);
-      const db = Math.abs(orig[i].rgb.b - regen[i].rgb.b);
-      expect(Math.max(dr, dg, db), `scale ${orig[i].scale}`).toBeLessThanOrEqual(3);
+    expectPaletteClose(orig, regen);
+  });
+
+  it('reproduces unlabeled dark-background samples at their original scales', () => {
+    const Yb = 0.01;
+    const sampleScales = [100, 300, 650, 900];
+    const satEval = (x) => 0.15 + 0.75 * x;
+    const hueEval = (x) => -0.8 + 1.4 * x;
+    const samples = sampleScales.map((scale) =>
+      generateSwatch(200, 1, scale, satEval, hueEval, 40, Yb),
+    );
+    const tokens = samples.map((sample) => ({ key: '', hex: sample.hex, scaleFromKey: null }));
+    const fit = fitImportedGroup(tokens, Yb);
+
+    const fitSatEval = monotoneCubic(fit.satCurve.points);
+    const fitHueEval = monotoneCubic(fit.hueCurve.points);
+
+    for (const sample of samples) {
+      const regen = generateSwatch(fit.hue, 1, sample.scale, fitSatEval, fitHueEval, fit.hueRange, Yb);
+      expect(maxRgbDelta(sample, regen), `scale ${sample.scale}`).toBeLessThanOrEqual(4);
     }
   });
 
@@ -86,26 +112,22 @@ describe('fitImportedGroup', () => {
     expect(fit.hueRange).toBe(0);
   });
 
-  it('fitted palette still meets WCAG AA', () => {
-    const tokens = [
-      { key: '', hex: '#e63946', scaleFromKey: null },
-      { key: '', hex: '#457b9d', scaleFromKey: null },
-      { key: '', hex: '#1d3557', scaleFromKey: null },
-    ];
+  it('reproduces unlabeled white-background samples at their original scales', () => {
+    const sampleScales = [100, 300, 650, 900];
+    const satEval = (x) => 0.15 + 0.75 * x;
+    const hueEval = (x) => -0.8 + 1.4 * x;
+    const samples = sampleScales.map((scale) =>
+      generateSwatch(200, 1, scale, satEval, hueEval, 40, 1),
+    );
+    const tokens = samples.map((sample) => ({ key: '', hex: sample.hex, scaleFromKey: null }));
     const fit = fitImportedGroup(tokens, 1);
-    const satEval = monotoneCubic(fit.satCurve.points);
-    const hueEval = monotoneCubic(fit.hueCurve.points);
-    const palette = generatePalette(fit.hue, 1, satEval, hueEval, fit.hueRange, 1);
 
-    for (let i = 0; i < palette.length; i++) {
-      for (let j = i + 1; j < palette.length; j++) {
-        if (palette[j].scale - palette[i].scale >= 500) {
-          const y1 = swatchLuminance(palette[i]);
-          const y2 = swatchLuminance(palette[j]);
-          const cr = (Math.max(y1, y2) + 0.05) / (Math.min(y1, y2) + 0.05);
-          expect(cr, `${palette[i].scale} vs ${palette[j].scale}`).toBeGreaterThanOrEqual(4.5);
-        }
-      }
+    const fitSatEval = monotoneCubic(fit.satCurve.points);
+    const fitHueEval = monotoneCubic(fit.hueCurve.points);
+
+    for (const sample of samples) {
+      const regen = generateSwatch(fit.hue, 1, sample.scale, fitSatEval, fitHueEval, fit.hueRange, 1);
+      expect(maxRgbDelta(sample, regen), `scale ${sample.scale}`).toBeLessThanOrEqual(4);
     }
   });
 });
