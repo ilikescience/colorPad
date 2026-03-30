@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, srgbToLinear, wcagContrast, hexToLuminance, yToOkhslLightness } from './math.js';
+import { contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, srgbToLinear, wcagContrast, hexToLuminance } from './math.js';
 
 describe('contrastRatio', () => {
   it('scale 0 → contrast ratio 1', () => {

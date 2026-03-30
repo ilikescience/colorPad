@@ -88,7 +88,7 @@ export default function CurveEditor({ points, onChange, preset, onPresetChange, 
     setLocalPoints(null);
   }, [dragging, localPoints, onChange]);
 
-  function handleSvgClick(e) {
+  function handleSvgClick() {
     if (dragging !== null) return;
     if (!ghost) return;
     const updated = [...points];

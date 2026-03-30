@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { converter, formatHex, clampRgb, filterDeficiencyProt, filterDeficiencyDeuter, filterDeficiencyTrit } from 'culori';
 import { rgbLuminance, wcagContrast } from '../color/math.js';
 
@@ -26,12 +26,6 @@ export default function SwatchSidebar({ swatch, onOverride, onRemoveOverride, on
   const [h, setH] = useState(swatch.okhsl.h);
   const [s, setS] = useState(swatch.okhsl.s * 100);
   const [l, setL] = useState(swatch.okhsl.l * 100);
-
-  useEffect(() => {
-    setH(swatch.okhsl.h);
-    setS(swatch.okhsl.s * 100);
-    setL(swatch.okhsl.l * 100);
-  }, [swatch.hueId, swatch.scale, swatch.pinId]);
 
   const computed = useMemo(() => {
     const okhsl = { mode: 'okhsl', h, s: s / 100, l: l / 100 };

@@ -15,6 +15,8 @@ import { fitImportedGroup } from './curveFit.js';
 import { parse, formatHex, clampRgb, converter } from 'culori';
 
 const toRgb = converter('rgb');
+const SCALE_FORMATS = new Set(['hex', 'rgb', 'full']);
+const EXPORT_FORMATS = new Set(['css', 'tailwind', 'dtcg']);
 
 /**
  * Generate a full color scale from parameters.
@@ -37,6 +39,9 @@ export function generateScale(opts = {}) {
     steps,
     format = 'hex',
   } = opts;
+
+  const inputError = validateScaleInput({ hue, saturation, name, steps, format });
+  if (inputError) return { error: inputError };
 
   const Yb = hexToLuminance(background);
   if (Yb === null) return { error: 'Invalid background hex' };
@@ -80,6 +85,9 @@ export function fitScale(hexes, opts = {}) {
   if (!Array.isArray(hexes) || hexes.length === 0) {
     return { error: 'hexes must be a non-empty array of hex color strings' };
   }
+
+  const inputError = validateScaleInput({ name, format });
+  if (inputError) return { error: inputError };
 
   const Yb = hexToLuminance(background);
   if (Yb === null) return { error: 'Invalid background hex' };
@@ -127,6 +135,13 @@ export function exportScales(scales, format = 'css') {
   if (!Array.isArray(scales) || scales.length === 0) {
     return { error: 'scales must be a non-empty array of scale definitions' };
   }
+
+  if (!EXPORT_FORMATS.has(format)) {
+    return { error: `Unknown format: ${format}` };
+  }
+
+  const duplicateNames = validateUniqueScaleNames(scales);
+  if (duplicateNames) return { error: duplicateNames };
 
   const generated = scales.map((scale) => generateScale({ ...scale, format: 'full' }));
   const error = generated.find((result) => result.error);
@@ -208,4 +223,56 @@ function formatSwatch(swatch, Yb, format) {
   if (format === 'rgb') return { ...base, rgb: swatch.rgb };
   if (format === 'full') return { ...base, rgb: swatch.rgb, luminance: swatch.luminance };
   return base;
+}
+
+function validateScaleInput({ hue, saturation, name, steps, format }) {
+  if (hue !== undefined && !isFiniteNumberInRange(hue, 0, 360)) {
+    return 'Hue must be a finite number between 0 and 360';
+  }
+
+  if (saturation !== undefined && !isFiniteNumberInRange(saturation, 0, 1)) {
+    return 'Saturation must be a finite number between 0 and 1';
+  }
+
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    return 'Scale name must be a non-empty string';
+  }
+
+  if (steps !== undefined) {
+    if (!Array.isArray(steps) || steps.length === 0) {
+      return 'Steps must be a non-empty array of scale values between 0 and 1000';
+    }
+
+    const invalidStep = steps.find((step) => !isFiniteNumberInRange(step, 0, 1000));
+    if (invalidStep !== undefined) {
+      return 'Scale steps must be finite numbers between 0 and 1000';
+    }
+  }
+
+  if (format !== undefined && !SCALE_FORMATS.has(format)) {
+    return `Unknown format: ${format}`;
+  }
+
+  return null;
+}
+
+function validateUniqueScaleNames(scales) {
+  const seen = new Set();
+
+  for (const scale of scales) {
+    const inputError = validateScaleInput(scale);
+    if (inputError) return inputError;
+
+    const name = scale.name || `hue-${Math.round(scale.hue)}`;
+    if (seen.has(name)) {
+      return `Scale names must be unique; duplicate name "${name}" would overwrite export output`;
+    }
+    seen.add(name);
+  }
+
+  return null;
+}
+
+function isFiniteNumberInRange(value, min, max) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }

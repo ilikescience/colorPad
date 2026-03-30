@@ -1,4 +1,4 @@
-import { converter, parse, formatHex, clampRgb } from 'culori';
+import { converter, parse } from 'culori';
 
 const toOkhsl = converter('okhsl');
 const toRgbMath = converter('rgb');

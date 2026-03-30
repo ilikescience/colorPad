@@ -49,6 +49,15 @@ describe('generateScale', () => {
     const result = generateScale({ hue: 220, background: 'notacolor' });
     expect(result.error).toBeDefined();
   });
+
+  it('rejects impossible saturation and step inputs', () => {
+    expect(generateScale({ hue: 220, saturation: 5 }).error).toBe(
+      'Saturation must be a finite number between 0 and 1',
+    );
+    expect(generateScale({ hue: 220, steps: [-10, 500, 2000] }).error).toBe(
+      'Scale steps must be finite numbers between 0 and 1000',
+    );
+  });
 });
 
 describe('fitScale', () => {
@@ -146,5 +155,27 @@ describe('exportScales', () => {
     expect(tw.theme.extend.colors.blackbg[500]).toBe(black500);
     expect(dtcg.whitebg['500'].$value.hex).toBe(white500);
     expect(dtcg.blackbg['500'].$value.hex).toBe(black500);
+  });
+
+  it('rejects duplicate explicit scale names', () => {
+    const result = exportScales([
+      { hue: 220, saturation: 0.8, name: 'brand' },
+      { hue: 120, saturation: 0.8, name: 'brand' },
+    ], 'tailwind');
+
+    expect(result).toEqual({
+      error: 'Scale names must be unique; duplicate name "brand" would overwrite export output',
+    });
+  });
+
+  it('rejects duplicate implicit names derived from hue', () => {
+    const result = exportScales([
+      { hue: 220.4, saturation: 0.8 },
+      { hue: 220.49, saturation: 0.8 },
+    ], 'dtcg');
+
+    expect(result).toEqual({
+      error: 'Scale names must be unique; duplicate name "hue-220" would overwrite export output',
+    });
   });
 });
