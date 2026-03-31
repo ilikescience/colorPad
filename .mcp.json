@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "colorpad": {
+      "command": "node",
+      "args": ["/Users/matthewstrom/Developer/colorPad/mcp-server.js"]
+    }
+  }
+}

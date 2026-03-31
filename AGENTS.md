@@ -19,28 +19,30 @@ Single-page React 19 app. No router, no server — just Vite + React.
 ```
 src/
   color/
-    math.js          # Core math: contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, srgbToLinear, yToOkhslLightness
-    palette.js       # Palette generation, pin/step parsing, hue matching, DTCG/CSS/Tailwind export
-    spline.js        # Monotone cubic Hermite interpolation + curve presets
-    curveFit.js      # Curve fitting algorithm for token import (greedy iterative thinning)
+    math.js          # Core math: contrastRatio, foregroundLuminance, luminanceToScale, rgbLuminance, wcagContrast, hexToLuminance, srgbToLinear, yToOkhslLightness
+    palette.js       # Palette generation (with binary-search luminance solver), pin/step parsing, hue matching, DTCG/CSS/Tailwind export
+    spline.js        # Monotone cubic Hermite interpolation (Fritsch-Carlson) + curve presets
+    curveFit.js      # Curve fitting for token import: greedy iterative thinning with fit quality measurement
+    api.js           # Pure-function API for LLM/programmatic access (generateScale, fitScale, checkContrast, exportScales)
     debug-api.js     # Vite plugin mounting /api/* endpoints for validation
   components/
-    PaletteGrid.jsx  # Vertical stack of HueRamps + "Add hue" button
-    HueRamp.jsx      # Single ramp: horizontal swatch row + controls below + curve editors
-    HueControls.jsx  # Name input + hue/saturation sliders (Base UI Slider), horizontal layout
-    CurveEditor.jsx  # SVG spline editor with drag, add/remove points, preset buttons
-    Swatch.jsx       # Single color swatch, click to select/inspect
-    SwatchSidebar.jsx # Fixed right panel: OKHsl editing, contrast readout, override controls
-    HexInput.jsx     # Global hex input in header for pinning arbitrary colors (validates with culori)
-    ImportDialog.jsx # Modal for DTCG import with "pins" vs "fit curves" options + quality indicator
-  App.jsx            # Root state, URL persistence, global curves, pin/step/hue CRUD
-  App.css            # All styles (single file)
+    PaletteGrid.jsx  # Vertical stack of MemoHueRamps + hex-input "Add hue" form
+    HueRamp.jsx      # Single ramp: swatch row + controls + curve editors + copy/paste curves
+    HueControls.jsx  # Name input + hue/saturation sliders (Base UI Slider)
+    CurveEditor.jsx  # SVG spline editor with drag, keyboard nav, add/remove points, presets
+    Swatch.jsx       # Single color swatch with hide/remove distinction
+    SwatchSidebar.jsx # Fixed right panel: live OKHsl editing, contrast readout, CVD simulation, override controls
+    HexInput.jsx     # Hex input with culori validation and error feedback
+    ImportDialog.jsx # Modal for DTCG import: "pins" vs "fit curves" with quality indicator
+  App.jsx            # Root state, URL persistence, global curves, background Yb, export menu, all CRUD
+  App.css            # All styles (single file, dark theme)
   main.jsx           # Entry point
+mcp-server.js        # MCP server exposing colorPad API for LLM tool use
 ```
 
 ### Key dependencies
 
-- **culori** — color space conversions (OKHsl, sRGB). Use `converter()`, `parse()`, `formatHex()`, `clampRgb()`.
+- **culori** — color space conversions (OKHsl, OKLab, sRGB), CVD simulation filters, Delta E. Use `converter()`, `parse()`, `formatHex()`, `clampRgb()`.
 - **@base-ui/react** — headless Slider and Tooltip components.
 - **lz-string** — URL state compression via `compressToEncodedURIComponent`.
 - **@terrazzo/cli + @terrazzo/plugin-css** — optional DTCG token → CSS build (`npx tz build`).
@@ -58,7 +60,7 @@ All state lives in `App.jsx`. Top-level state is `{ hues, globalSatCurve, global
   id: number,
   hue: number,          // 0–360
   saturation: number,   // 0–1
-  name: string,         // user-editable, used in DTCG export
+  name: string,         // user-editable, used in export keys
   pins: [               // arbitrary colors snapped to this ramp
     { id, hex, scale, okhsl: {h,s,l}, rgb: {r,g,b}, luminance }
   ],
@@ -67,81 +69,77 @@ All state lives in `App.jsx`. Top-level state is `{ hues, globalSatCurve, global
   overrides: { [scale]: {h, s, l} }, // OKHsl overrides for generated swatches (keeps scale, changes color)
   satCurve: null | curve, // null = inherit global, otherwise per-ramp override
   hueCurve: null | curve, // null = inherit global, otherwise per-ramp override
+  hueRange: number,       // max hue offset in degrees (default 30)
 }
 ```
 
-**Curves** control how saturation and hue vary across the scale range. `preset` is cosmetic (highlights the matching button). Selecting a preset replaces points. Manual drags set `preset: null`.
+**Curves** control how saturation and hue vary across the scale range. `preset` is cosmetic (highlights the matching button). Selecting a preset replaces points via `onPresetChange` only (not `onChange`). Manual drags set `preset: null`.
 
-**Resolution:** `effectiveSatCurve = hueConfig.satCurve ?? globalSatCurve`
+**Resolution:** `effectiveSatCurve = hueConfig.satCurve ?? globalSatCurve`. When `satCurve !== null`, base saturation is forced to 1 (the curve IS the absolute saturation).
 
-**Pins** are fixed colors (hex doesn't change when sliders move). **Steps** are generated colors that update with hue/saturation/curves. **Removed steps** hide standard generated swatches from the ramp and DTCG export.
+**Pins** are fixed colors (hex doesn't change when sliders move). **Steps** are generated colors that update with hue/saturation/curves. **Removed steps** hide standard generated swatches from the ramp and export. **Overrides** change a generated swatch's color while keeping its scale; they are persisted in URL state and included in all exports.
 
-### Spline math (`spline.js`)
-
-`monotoneCubic(points)` — Fritsch-Carlson monotone cubic Hermite interpolation. Takes sorted `[{x, y}, ...]` (min 2 points), returns a closure `(x) => y`. Clamps outside point range.
-
-Presets:
-- `SAT_PRESETS`: parabolic (approximates old `-4x²+4x`), linear, flat
-- `HUE_PRESETS`: flat (no hue shift)
-
-### Palette generation
-
-`generatePalette(hue, saturation, satEval, hueEval, hueRange)` and `generateSwatch(...)` accept optional evaluator functions:
-- `satEval(x)` — saturation multiplier at scale position x ∈ [0,1]. Default: parabolic.
-- `hueEval(x)` — hue offset multiplier at x. Multiplied by `hueRange` (default 30°).
-
-Evaluators are built from curve points via `monotoneCubic()` in `HueRamp.jsx` using `useMemo`.
-
-### URL state
-
-State is persisted in the URL hash via lz-string. Versioned payload (currently v4):
-
-```json
-{
-  "v": 3,
-  "g": {
-    "sc": [[0,0],[25,75],[50,100],[75,75],[100,0]],
-    "hc": [[0,50],[100,50]]
-  },
-  "d": [{ "h": 220, "s": 80, "n": "blue", "p": ["3b82f6"], "t": [437], "r": [150], "sc": null, "hc": null }]
-}
-```
-
-Short keys: `h`=hue, `s`=saturation (0–100), `n`=name, `p`=pin hexes (no #), `t`=custom steps, `r`=removed steps, `o`=overrides (array of `[scale, h, s*100, l*100]`), `g`=global curves, `sc`=saturation curve, `hc`=hue curve.
-
-Curve points are encoded as integer pairs `[x*100, y*100]`. Hue offset curves use `(y+1)*50` to map [-1,1] to [0,100]. Per-ramp `sc`/`hc` of `null` means inherit global.
-
-**When changing the state shape**, bump `STATE_VERSION` in App.jsx and add a migration function to the `migrators` object keyed by the old version number.
+**Background color** (`previewBg` → `backgroundY`) is part of the actual palette model, not cosmetic. It flows through all generation, export, pin placement, and curve fitting. Scale 0 always matches the background; scale 1000 is maximally contrasting.
 
 ### Color math
 
-The scale system is built on a single exponential: `contrastRatio(scale) = e^(3.04 * scale/1000)`.
+The scale system is built on a single exponential: `contrastRatio(scale) = e^(3.04 * scale/1000)`, where 3.04 ≈ ln(21) maps scale 1000 to the WCAG maximum contrast ratio of 21:1.
 
-- `foregroundLuminance(scale, Yb)` — target CIE Y for a given scale on background Yb
-- `luminanceToScale(Y, Yb)` — inverse of the above (used for pin placement)
-- `yToOkhslLightness(Y)` — converts CIE Y to OKHsl lightness via sRGB gray
-- `srgbToLinear(c)` — gamma decode for luminance calculation
-- Saturation and hue offset follow user-editable spline curves (default: parabolic saturation, flat hue)
+- `foregroundLuminance(scale, Yb)` — target CIE Y for a given scale on background Yb. Light backgrounds (Yb > 0.18) produce darker foregrounds; dark backgrounds produce lighter foregrounds.
+- `luminanceToScale(Y, Yb)` — algebraic inverse, handles both light and dark backgrounds.
+- `solveOkhslLightness(targetY, h, s)` — **binary search** (16 iterations) finding the OKHsl L that produces exact target CIE Y for a given hue and saturation. Required because OKHsl L is perceptual, not radiometric — a gray and a chromatic color at the same L have different CIE Y. This guarantees exact WCAG contrast ratios for all colors.
+- `rgbLuminance(r, g, b)` — WCAG relative luminance from linear RGB (0–1).
+- `wcagContrast(Y1, Y2)` — WCAG contrast ratio from two luminance values.
+- `hexToLuminance(hex)` — hex string → CIE Y luminance.
 
-### DTCG export
+### Curve fitting (`curveFit.js`)
 
-Structured color values per the DTCG spec:
+`fitCurveToPoints(targets, maxPoints, maxError)` — greedy iterative thinning. Starts with all target points, iteratively removes the interior point whose removal causes the least max error (measured via `monotoneCubic` evaluation at all targets). Stops when ≤ maxPoints or error threshold exceeded.
 
-```json
-{ "$value": { "colorSpace": "srgb", "components": [0.145, 0.388, 0.922], "hex": "#2563eb" } }
+`fitImportedGroup(tokens, Yb)` — full pipeline: parse tokens to OKHsl, compute base hue (saturation-weighted circular mean), derive hue range, fit saturation and hue curves, measure fit quality as max Delta E.
+
+### Export formats
+
+All export functions apply overrides before output:
+
+- **DTCG** (`huesToDTCG`) — structured `$value` with colorSpace, components, hex
+- **CSS** (`huesToCSS`) — `:root { --{name}-{scale}: {hex}; }`
+- **Tailwind** (`huesToTailwind`) — `{ theme: { extend: { colors: { name: { scale: hex } } } } }`
+
+### MCP server
+
+`mcp-server.js` exposes 4 tools for LLM integration:
+
+- `generate_scale` — create palette from hue/saturation/background
+- `fit_scale` — derive palette from existing hex colors
+- `check_contrast` — WCAG contrast between two colors
+- `export_scales` — export as CSS/Tailwind/DTCG
+
+Configure: `{ "command": "node", "args": ["/path/to/colorPad/mcp-server.js"] }`
+
+### Programmatic API (`api.js`)
+
+Pure functions, JSON in/out, no React dependency:
+
+```js
+import { generateScale, fitScale, checkContrast, exportScales } from './src/color/api.js';
 ```
 
-Group-level `$type: "color"` so children inherit it. Pins export as `{scale}-pin` with `$description`. Custom steps export as regular tokens at their scale number.
+### URL state
+
+Versioned payload (currently v4), compressed via lz-string. Short keys: `h`=hue, `s`=saturation (0–100), `n`=name, `p`=pin hexes (no #), `t`=custom steps, `r`=removed steps, `o`=overrides `[scale, h, s*100, l*100]`, `g`=global curves, `sc`=sat curve, `hc`=hue curve, `hr`=hue range.
+
+**When changing the state shape**, bump `STATE_VERSION` in App.jsx and add a migration function to the `migrators` object keyed by the old version number.
+
+### Selection model
+
+The sidebar stores only the selection identity (`hueId`, `scale`, `pinId`). Live swatch data is derived via `useMemo` from current `hues` state, so the sidebar always reflects the latest palette — it never operates on stale snapshots.
 
 ### Debug API (dev only)
 
-Mounted by the Vite plugin in `debug-api.js`:
-
 - `GET /api/contrastRatio?scale=500`
 - `GET /api/foregroundLuminance?scale=500&Yb=1`
-- `GET /api/yToOkhslLightness?Y=0.18`
 - `GET /api/luminanceToScale?Y=0.18`
-- `GET /api/parseHex?hex=%233b82f6`
 - `GET /api/palette?hue=220&saturation=0.8`
 - `GET /api/validate` — runs all math checks, returns pass/fail
 
@@ -150,7 +148,10 @@ Mounted by the Vite plugin in `debug-api.js`:
 - No TypeScript — plain JSX.
 - All styles in `App.css` — no CSS modules, no CSS-in-JS.
 - Prefer native APIs and culori over additional dependencies.
-- Color math belongs in `math.js`, palette/export logic in `palette.js`, spline math in `spline.js`, UI in components.
+- Color math belongs in `math.js`, palette/export logic in `palette.js`, spline math in `spline.js`, curve fitting in `curveFit.js`, UI in components.
 - State flows down from App.jsx via props. No context, no state management library.
+- `backgroundY` must be passed through the entire chain: generation, export, pin creation, curve fitting, hue matching. Never default to white silently.
+- HueRamp receives stable callback refs (`onUpdateHue`, `onRemoveHue`, etc.) plus `hueId`, and calls them as `callback(hueId, ...)`. This enables `React.memo` to prevent unnecessary re-renders.
+- CurveEditor presets use `onPresetChange` only (not `onChange`) to avoid self-overwriting the preset state.
+- Overrides are included in all export paths via `applyOverrides`.
 - Hue matching uses circular distance for chromatic colors and a saturation threshold (< 0.05) for neutrals.
-- Layout is horizontal: swatches run left-to-right (light→dark), controls below each row.

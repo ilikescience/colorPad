@@ -215,6 +215,40 @@ export function checkContrast(hex1, hex2) {
   };
 }
 
+/**
+ * Map one or more hex colors to their scale positions against a background.
+ * This is the "pin" operation — given colors, find where they sit on the 0–1000 scale.
+ *
+ * @param {string[]} hexes - Array of hex color strings
+ * @param {object} [opts]
+ * @param {string} [opts.background='#ffffff'] - Background hex color
+ * @returns {object} { background, colors: [{ hex, scale, contrast, okhsl }] }
+ */
+export function colorToScale(hexes, opts = {}) {
+  const { background = '#ffffff' } = opts;
+
+  if (!Array.isArray(hexes) || hexes.length === 0) {
+    return { error: 'hexes must be a non-empty array of hex color strings' };
+  }
+
+  const Yb = hexToLuminance(background);
+  if (Yb === null) return { error: 'Invalid background hex' };
+
+  const colors = hexes.map((hex) => {
+    const data = parseHexToHueData(hex.startsWith('#') ? hex : `#${hex}`, Yb);
+    if (!data) return { hex, scale: null, error: 'invalid' };
+    const contrast = Math.round(wcagContrast(data.luminance, Yb) * 100) / 100;
+    return {
+      hex: data.hex,
+      scale: Math.round(data.scale),
+      contrast,
+      okhsl: { h: Math.round(data.okhsl.h), s: Math.round(data.okhsl.s * 100), l: Math.round(data.okhsl.l * 100) },
+    };
+  });
+
+  return { background, colors };
+}
+
 // ── Helpers ──
 
 function formatSwatch(swatch, Yb, format) {

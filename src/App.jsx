@@ -573,6 +573,7 @@ export default function App() {
 
   return (
     <Tooltip.Provider>
+      <div className="app-shell">
       <div className="app" style={pageBgHex ? { '--page-bg': pageBgHex, '--page-fg': pageFg, '--page-fg-muted': pageFgMuted } : undefined}>
         <header className="app-header">
           <h1>colorPad</h1>
@@ -685,6 +686,7 @@ export default function App() {
           cvdMode={cvdMode}
         />
       )}
+      </div>
       {pendingImport && (
         <ImportDialog
           groups={pendingImport}

@@ -20,7 +20,7 @@ import { createServer as createHttpServer } from 'node:http';
 import process from 'node:process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { generateScale, fitScale, checkContrast, exportScales } from './src/color/api.js';
+import { generateScale, fitScale, checkContrast, exportScales, colorToScale } from './src/color/api.js';
 import { hexToLuminance } from './src/color/math.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -122,6 +122,19 @@ function createColorPadServer() {
       const result = exportScales(args.scales, args.format);
       const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
       return { content: [{ type: 'text', text }], isError: !!result?.error };
+    },
+  );
+
+  server.tool(
+    'color_to_scale',
+    `Map hex colors to their scale positions (0–1000) against a background. This is the "pin" operation — given a color, find where it sits on the contrast scale. Returns the scale number, contrast ratio vs background, and OKHsl values for each color.`,
+    {
+      hexes: z.array(HEX_COLOR_SCHEMA).min(1).describe('Array of hex colors to map'),
+      background: HEX_COLOR_SCHEMA.optional().describe('Background hex color'),
+    },
+    async (args) => {
+      const result = colorToScale(args.hexes, args);
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError: !!result?.error };
     },
   );
 

@@ -69,8 +69,8 @@ describe('mcp-server --http', () => {
 
 async function startServer() {
   const port = await getFreePort();
-  const child = spawn(process.execPath, ['mcp-server.js', '--http'], {
-    cwd: '/tmp/colorPad-fix-mcp-review',
+  const child = spawn('node', ['mcp-server.js', '--http'], {
+    cwd: new URL('.', import.meta.url).pathname,
     env: { ...process.env, PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
